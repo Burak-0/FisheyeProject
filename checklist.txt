@@ -1,0 +1,28 @@
+checklist
+
+| Component | Status |
+|---|---|
+| Gazebo stereo camera simulation | ✅ Implemented |
+| ROS 2 image streaming | ✅ Implemented |
+| Checkerboard image collection | ✅ 40 stereo pairs |
+| Individual and stereo calibration | ✅ Completed in simulation |
+| Rectification maps | ✅ Generated |
+| Gazebo depth test world (120°) | ✅ Both camera views checked |
+| Disparity calculation (StereoBM and StereoSGBM) | ✅ Tested in Gazebo |
+| Depth calculation | ✅ Both depth maps checked on six boards (120°) |
+| Depth-only object detection and distance measurement | ✅ Both methods found all 6 boards using only the saved depth arrays (experiments/objects_B/objects.csv) |
+| Run without saving PNGs (--no-images) | ✅ Tested all three stages using the recorded pair |
+| Test plain boards without texture images | ✅ Gazebo test complete. BM found 13 regions and SGBM found 7 for 6 boards (experiments/objects_plain/objects.csv) |
+| Project layout and instructions | ✅ README.md and Docs/raspberry-pi.md |
+| Git repository | 🟡 Initialized locally. First commit and remote push pending |
+| Copy Pi sources | 🟡 pi/copy.sh supports top, bottom or explicit SSH destinations. Offline checks passed. Verify the transfer on the selected Pi |
+| Pi A and B capture and C++ processing | 🟡 Implemented. Laptop replay passed at 640×480 and 1280×960 over test pipes |
+| Live camera setup and calibration preview | ✅ 28 physical stereo pairs saved. Checkerboard detected in both views of all 28 during offline review |
+| ROS 2 RGBD publishing, camera info, regions and TF | 🟡 Implemented. Live build and topic check pending (tests/check_ros.py) |
+| Ethernet timing | 🟡 Removed exposure skew cutoff for calibration, depth and ROS 2. Offline tests passed at 46.74 ms and 125 ms. Update Pi B and verify physical capture |
+| Printable checkerboard | ✅ A4 (25 mm) and A3 (35 mm) PDFs in Docs/. OpenCV found 54 corners in both rendered targets |
+| Blue A4 checkerboard for print streaks | 🟡 OpenCV found all 54 corners in the blue PDF render and PNG. Verify four squares measure 100 mm and test one printed pair on both cameras |
+| EndeavourOS connection sharing through the TP-Link switch | ✅ Trigger exchange and full image transfer confirmed |
+| Physical Pi setup and calibration | 🟡 Estimated 119.1 mm baseline matches measured 119–120 mm. First fit gave 2.120 px stereo RMS and 3.809 px mean cross-axis error. One camera was adjusted mid-session. Keep the original set and collect a fresh set with both cameras secured |
+| Ethernet and Pi performance | ⬜ Test capture skew, processing time, memory, topic rate and measured distances |
+| Experimental evaluation | 🟡 One textured and one plain pair measured. Plain-board centre coverage was 0% for BM and 68.5% for SGBM (experiments/depth_plain/) |

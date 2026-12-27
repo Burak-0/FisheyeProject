@@ -1,0 +1,23 @@
+__pycache__/
+*.pyc
+.idea/
+dev_ws/build/
+dev_ws/install/
+dev_ws/log/
+docker/ros2/.ros/*
+docker/ros2/.gazebo/*
+!.gitkeep
+pi/build/
+hardware/
+
+# Local settings and editor files
+.env
+.env.*
+!.env.example
+*.env
+.aws/
+.~lock.*#
+
+# Coursework with personal details. Keep the printable checkerboards.
+Docs/*Form2*.pdf
+Docs/Rapor_Current.pdf

@@ -1,0 +1,29 @@
+services:
+  ros2:
+    build:
+      context: docker/ros2
+      args:
+        - user_id=1000
+        - ros_ws=/home/dockeruser/dev_ws
+    network_mode: host
+    ipc: host
+    stdin_open: true
+    tty: true
+    devices:
+      - /dev/dri:/dev/dri
+    environment:
+      - TERM=xterm-256color
+      - DISPLAY
+      - WAYLAND_DISPLAY
+      - XDG_RUNTIME_DIR
+      - QT_X11_NO_MITSHM=1
+      - ROS_DOMAIN_ID=0
+      - QT_QPA_PLATFORM=xcb
+      - IGN_IP=127.0.0.1
+    volumes:
+      - ./:/home/dockeruser/project
+      - ./dev_ws:/home/dockeruser/dev_ws
+      - ./docker/ros2/.ros:/home/dockeruser/.ros
+      - ./docker/ros2/.gazebo/:/home/dockeruser/.gazebo
+      - /tmp/.X11-unix:/tmp/.X11-unix
+    
