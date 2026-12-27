@@ -1,0 +1,64 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Image
+      Name: Colour
+      Enabled: true
+      Topic:
+        Value: /fisheye/color/image_rect
+        Depth: 1
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        History Policy: Keep Last
+      Transport Hint: raw
+      Value: true
+    - Class: rviz_default_plugins/Image
+      Name: Depth
+      Enabled: true
+      Topic:
+        Value: /fisheye/depth/image_rect
+        Depth: 1
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        History Policy: Keep Last
+      Transport Hint: raw
+      Normalize Range: false
+      Min Value: 0
+      Max Value: 2
+      Value: true
+    - Class: rviz_default_plugins/PointCloud2
+      Name: 3D map
+      Enabled: true
+      Topic:
+        Value: /fisheye/map
+        Depth: 1
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+      Position Transformer: XYZ
+      Color Transformer: RGB8
+      Style: Points
+      Size (Pixels): 5
+      Decay Time: 0
+      Value: true
+  Enabled: true
+  Global Options:
+    Fixed Frame: fisheye_map
+    Frame Rate: 30
+  Value: true
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/FocusCamera
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 2.3
+      Focal Point:
+        X: 0.75
+        Y: 0
+        Z: 0
+      Pitch: 0.12
+      Yaw: 3.35

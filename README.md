@@ -30,6 +30,8 @@ Expect six regions at approximately 0.5, 0.75, 1, 1.5, 2 and 3 m. Replay assigns
 
 **Connecting the hardware?** Follow [Pi setup, calibration and live testing](Docs/raspberry-pi.md). Physical cameras need their own calibration after mounting.
 
+With the ROS publisher running, use `./rviz.sh` for the current point cloud or `./rviz.sh --map` for a [3D map from still images](Docs/raspberry-pi.md#build-a-3d-map-from-still-images). The mapper uses measured camera positions and saves a coloured PLY file on the laptop.
+
 After Pi setup, run `./preview.sh` on the laptop to align both cameras. Press Q before starting the collection servers. For a live view during calibration, use `pi/client.py` with `--preview --collect` as shown in the guide.
 
 ## Directory map

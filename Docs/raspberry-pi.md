@@ -252,11 +252,14 @@ xdg-open hardware/calibration/rectified_check.png
 
 Matching corners should line up along the green guides. For horizontal lines compare the row, for vertical lines compare the column. The corners can shift along a line. If alignment is poor, check for blurred or mismatched pairs, improve pose coverage and recalibrate.
 
-Stop both servers with Ctrl+C in terminals 1 and 2. In terminal 3 copy the **same real calibration** to both Pis. Each builds its own maps at startup. The Gazebo calibration is only for replay.
+Stop both servers with Ctrl+C in terminals 1 and 2. In terminal 3 copy the **same verified calibration** to both Pis. Each builds its maps at startup. The Gazebo calibration is only for replay.
+
+For the current mount and `pairs_3`, use the checked file below. The original `hardware/calibration/calibration.yml` from this run has a rectified focal length of only 0.0013 px and produces distances that round to zero. The checked file has a rectified focal length of 317.68 px at 640×480. If you recalibrate after moving the cameras, replace the path below with the new verified file. Check that the rectified image clearly shows both boards before copying.
 
 ```bash
-scp hardware/calibration/calibration.yml "$TOP_USER@$TOP_IP:fisheye/"
-scp hardware/calibration/calibration.yml "$BOTTOM_USER@$BOTTOM_IP:fisheye/"
+CALIB=hardware/calibration_3_checked/calibration.yml
+scp "$CALIB" "$TOP_USER@$TOP_IP:fisheye/calibration.yml"
+scp "$CALIB" "$BOTTOM_USER@$BOTTOM_IP:fisheye/calibration.yml"
 ```
 
 Remove the board. Repeat calibration if the cameras move relative to each other, the focus changes or you change capture mode.
@@ -283,12 +286,22 @@ ssh -t "$BOTTOM_USER@$BOTTOM_IP" "cd ~/fisheye && python3 rig.py bottom --bind $
 python3 pi/client.py --host "$BOTTOM_IP"
 ```
 
-Check `replay=False`, exposure skew, clock probe round-trip times (RTT), processing time and detected regions. Compare the object's median depth with your measurement. Try a plain surface next and record missing or split regions too.
+Check `replay=False`, exposure skew, clock probe round-trip times (RTT), processing time and detected regions. The calibration ID should match the first 12 characters of `sha256sum "$CALIB"` from section 8. Check this after copying the file and restarting both servers.
+
+If there are no numbered regions, check `Valid depth`. The centre median uses only finite positive pixels in the middle 40×40 area. Place a large detailed surface across that area at a measured 1 m and check how many pixels matched. A small sample or background pixels can make the median misleading. The default matcher with the checked calibration needs roughly 0.8 m or more at 640×480. Record missing or split regions when testing plain surfaces too.
+
+For a measured 50 cm test, use `--disparities 112` on B at 640×480 as described in section 11. Keep the target still. In terminal 3 run
+
+```bash
+python3 pi/client.py --host "$BOTTOM_IP" --inspect 0.50 && xdg-open hardware/inspection.png
+```
+
+This replaces the previous inspection PNG. The left panel shows the lower rectified image. Yellow marks the centre sample and white boxes mark detected regions. On the right, green means within 10% of the distance you supplied, orange is closer, blue is farther and black is unmatched. The distance argument only sets the display colours. Check which part of the scene the yellow square covers before comparing its median with your ruler.
 
 Start the publisher in terminal 3. Use one client at a time. Stop the publisher with Ctrl+C before requesting another manual frame.
 
 ```bash
-./ros.sh "$BOTTOM_IP"
+./ros.sh "$BOTTOM_IP" -p period_ms:=10000
 ```
 
 In **terminal 4**, from the laptop project root, open the ROS container.
@@ -305,13 +318,53 @@ ros2 topic echo /fisheye/objects --once
 ros2 topic hz /fisheye/depth/image_rect
 ```
 
-In RViz2 set the fixed frame to `fisheye_link` and add Image displays for the two topics below. The Compose service uses ROS domain 0.
+After `check_ros.py` passes, keep both Pi servers and the publisher running. In a new **laptop terminal outside Docker**, run this from the project root.
+
+```bash
+./rviz.sh
+```
+
+If the old RViz2 window is open, close it first. The first build may take a few minutes. RViz2 opens in a separate container on ROS domain 0 with `fisheye_link` as the fixed frame. Look for **Colour**, **Depth** and **Coloured cloud**.
+
+Move the book once, then hold it still for 20 seconds. All three views should update about every 10 seconds. Drag with the left mouse button in the centre to rotate the cloud and scroll to zoom. Depth uses a fixed 0–2 m greyscale. Expect gaps where the cameras could not match pixels. Each new cloud replaces the previous one.
+
+With RViz2 open, run this **inside the publisher container** in terminal 4 to check the 3D coordinates and colours against the same RGBD frame.
+
+```bash
+python3 ~/project/tests/check_ros.py --cloud
+```
+
+Look for a nonzero count and `projection, depth and colour OK`. This checks the conversion. Use a ruler to check physical accuracy separately. Closing RViz2 also stops the cloud node and leaves the publisher running.
 
 For later runs with the same rig, activate sharing, confirm the addresses, source `hardware/rig.env` and start at section 9.
 
+### Build a 3D map from still images
+
+Keep the two Pi servers and `./ros.sh` running. Close the old RViz2 window first so only one node produces `/fisheye/points`. In a laptop terminal outside Docker run
+
+```bash
+./rviz.sh --map
+```
+
+Use a stationary scene with visible detail at about 0.8–2 m. Mark the rig's starting position and a straight line pointing towards the scene. Keep the camera mount rigid. Slide the whole rig along the line without lifting, tilting or turning it. Both lenses must move together.
+
+1. Wait for Colour and Depth to appear. The map is empty until you save the first view. In the terminal press **Enter** at the start mark. Hold still until `Saved view 1`.
+2. Slide the rig 5 cm forward. Type `0 5` and press Enter. Wait for `Saved view 2`.
+3. Move another 5 cm forward and enter `0 10`. Check the combined map in RViz2 before typing `q` to quit.
+
+Positions are in centimetres **from the start**, right first and forward second. For example, `-5 0` means 5 cm left of the start. Measure the movement from the same point on the rig each time. Camera motion is entered by hand. There is no automatic tracking. The mapper waits up to 45 seconds for an exposure taken after each entry. Retry the same position if it times out.
+
+The map updates only on accepted captures. The side images continue updating normally. A good first check is to take two shots at the start by pressing Enter twice, waiting for `Saved` each time. Expect a positive count of shared voxels. After moving, check that overlapping edges still line up. If objects appear doubled, check the direction, units and alignment. Starting the command again creates a fresh session.
+
+The laptop converts each point from the rectified optical frame to `fisheye_link` using TF, then applies the measured position. It keeps depths of 0.35–3 m with at least three of eight neighbours within 5% of that depth. Each 2 cm cube stores the mean position and colour, giving each contributing view equal weight. These filters affect only the map. Empty areas have no measured surface and cannot be assumed clear.
+
+After each accepted view the latest map is saved as `hardware/maps/<session>/map.ply` in metres. Open it in a PLY viewer such as MeshLab. The same folder contains `views.csv` with positions, exposure times, retained points and cumulative voxel counts. The files remain after quitting.
+
 ## 10. ROS 2 outputs
 
-All five topics share the lower exposure time and the frame `fisheye_bottom_rect_optical_frame`. Data is aligned to the lower rectified image. [CameraInfo](https://github.com/ros2/common_interfaces/blob/rolling/sensor_msgs/msg/CameraInfo.msg) uses the scaled rectified intrinsics with zero distortion.
+**Where distances are calculated.** Pi A sends a rectified greyscale image to Pi B. Pi B runs StereoBM, converts disparity to depth in metres and calculates each region's median depth in [pi/stereo.cpp](../pi/stereo.cpp). The [laptop publisher](../dev_ws/src/fisheye_relay/fisheye_relay/rgbd.py) forwards these values to ROS 2. The centre 40×40 median printed by `pi/client.py` is a separate laptop diagnostic.
+
+The five publisher topics and the optional cloud share the lower exposure time and the frame `fisheye_bottom_rect_optical_frame`. Data is aligned to the lower rectified image. [CameraInfo](https://github.com/ros2/common_interfaces/blob/rolling/sensor_msgs/msg/CameraInfo.msg) uses the scaled rectified intrinsics with zero distortion.
 
 | Topic | Type and meaning |
 | --- | --- |
@@ -320,6 +373,12 @@ All five topics share the lower exposure time and the frame `fisheye_bottom_rect
 | `/fisheye/color/camera_info` | `sensor_msgs/CameraInfo` |
 | `/fisheye/depth/camera_info` | Same geometry for registered depth |
 | `/fisheye/objects` | `fisheye_msgs/ObjectArray`, frame number, skew, processing time, replay flag and regions |
+| `/fisheye/points` | `sensor_msgs/PointCloud2`, coloured 3D points while `./rviz.sh` runs |
+| `/fisheye/map` | `sensor_msgs/PointCloud2`, combined surface map in `fisheye_map` while `./rviz.sh --map` runs |
+
+The map uses the latest accepted exposure timestamp. Its origin is the initial lower lens position. X points forward, Y left and Z up. The mapper broadcasts `fisheye_map` to `fisheye_link` at each accepted exposure.
+
+On the laptop, [depth_image_proc](https://github.com/ros-perception/image_pipeline/blob/humble/depth_image_proc/src/point_cloud_xyzrgb.cpp) uses the colour image and camera parameters to project Pi B's depth values into 3D. It matches the three ROS messages by their common timestamp. This leaves the Pi capture timing unchanged.
 
 Region IDs restart at 1 in each frame. Each region has a pixel rectangle and median depth. Detection uses depth only. The stereo matcher still needs matching image features. These regions do not identify object classes or track motion.
 
@@ -346,6 +405,7 @@ Camera timeouts, stale frames and late triggers still produce errors. If a trigg
 ### Processing
 
 - The default matcher searches 0–47 px at 640×480 with a 9×9 block. Near objects need enough search range. Estimate it with the absolute translation term in the scaled projection matrix divided by the nearest required depth, rounded up to a multiple of 16.
+- For a 40 cm target with the checked calibration, the expected shift is about 93 px (37.31 / 0.40). Keep A running at 640×480 and restart B with `--disparities 112 --min-area 250` appended to the section 9 command. This searches 0–111 px and may take longer. A smaller minimum area alone cannot extend the distance range.
 - If processing is slow, restart **both** workers with `--width 320 --disparities 32 --min-area 125`. The input stays at calibration resolution and the maps produce 320×240 directly for 4:3 input. Accuracy and coverage can change. No Pi frame rate is assumed.
 - Region filtering starts at 500 pixels and ignores depths beyond 3.5 m. These defaults were chosen on the Gazebo replay. Change `--min-area` or `--max-depth` on B for your physical scene. The published depth map keeps all valid positive matches.
 - `compute_ms` measures the bottom worker call, including its local pipe transfer. It excludes camera wait, upper processing, Ethernet and ROS publication. Use client round-trip time and ROS topic rate for end-to-end testing.

@@ -6,6 +6,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ros-${ROS_DISTRO}-ros-gz \
+    ros-${ROS_DISTRO}-rviz2 \
+    ros-${ROS_DISTRO}-depth-image-proc \
     ros-${ROS_DISTRO}-cv-bridge \
     ros-${ROS_DISTRO}-tf2-ros-py ros-${ROS_DISTRO}-rosidl-default-generators \
     python3-pil \
