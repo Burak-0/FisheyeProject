@@ -16,6 +16,8 @@ The servers, trigger protocol and capture commands are unchanged. Network and Pi
 | `--width` | Panorama width. Height follows from the lens angle |
 | ROS 2 | `/fisheye/points` (PointCloud2 in `fisheye_link`) replaces both CameraInfo topics |
 
+Building the real rig? Follow the step-by-step [test guide](torus-test-guide.md).
+
 ## Mounting
 
 - Put both lenses on the same vertical axis, about 12 cm apart. Small tilts are calibrated out.
@@ -40,8 +42,8 @@ cd ~/project/experiments
 python3 calibrate_torus.py ../hardware/pairs --square 0.025 --fov 220 --out ../hardware/calibration
 ```
 
-Aim for a stereo RMS below 0.5 px. In simulation an uncorrected tilt of 0.5 degrees moved targets
-by up to 24 cm at 2.25 m, so redo the calibration after any knock to the rig.
+Aim for a stereo RMS below 0.5 px. In simulation an uncorrected 0.5 degree error in the direction of the
+lower camera gave a mean error of 8 cm and a maximum of 28.8 cm, so redo the calibration after any knock to the rig.
 
 ## Run
 
