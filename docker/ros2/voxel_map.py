@@ -5,7 +5,7 @@ import numpy as np
 
 
 def unpack(cloud):
-    # depth_image_proc publishes organized little-endian XYZ and packed RGB.
+    # depth_image_proc and the torus publisher send organized little-endian XYZ and packed RGB.
     if cloud.is_bigendian or cloud.height < 3 or cloud.width < 3:
         raise ValueError('Expected an organized little-endian cloud')
     fields = {f.name: f.offset for f in cloud.fields}
@@ -28,9 +28,10 @@ def rotation(q):
         [2*(x*z-y*w), 2*(y*z+x*w), 1-2*(x*x+y*y)]])
 
 
-def surface(xyz):
+def surface(xyz, up=False):
     # Suppress isolated matches before they become permanent map points.
-    z = xyz[:, :, 2]
+    # An up/down rig publishes in fisheye_link, where z is height instead of depth.
+    z = np.hypot(xyz[:, :, 0], xyz[:, :, 1]) if up else xyz[:, :, 2]
     valid = np.isfinite(xyz).all(axis=2) & (z >= 0.35) & (z <= 3.)
     padded = np.pad(np.where(valid, z, np.nan), 1, constant_values=np.nan)
     h, w = z.shape

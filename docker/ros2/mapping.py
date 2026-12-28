@@ -106,7 +106,7 @@ def run(node, viewer):
         t = transform.translation
         try:
             xyz, rgb = unpack(latest)
-            keep = surface(xyz)
+            keep = surface(xyz, up=frame == 'fisheye_link')
             points = xyz[keep] @ rotation(transform.rotation).T + [t.x, t.y, t.z]
             grid.add(points, rgb[keep], right, forward)
         except (ValueError, KeyError) as exc:

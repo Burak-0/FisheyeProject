@@ -67,6 +67,14 @@ class Mapping(unittest.TestCase):
         self.assertTrue(mask[4, 5])
         self.assertTrue(mask[6, 6])
 
+    def test_surface_of_up_down_rig(self):
+        # A wall 1 m to the left, seen from the rig frame. Its z is only the height.
+        xyz = np.zeros((5, 5, 3))
+        xyz[..., 1] = 1.
+        xyz[..., 2] = np.linspace(.2, -.2, 5)[:, None]
+        self.assertTrue(surface(xyz, up=True).all())
+        self.assertFalse(surface(xyz).any())
+
     def test_optical_to_link(self):
         r = rotation(NS(x=-.5, y=.5, z=-.5, w=.5))
         np.testing.assert_allclose(r @ [.1, .2, .5], [.5, -.1, -.2])

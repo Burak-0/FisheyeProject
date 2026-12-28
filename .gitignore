@@ -9,6 +9,7 @@ docker/ros2/.gazebo/*
 !.gitkeep
 pi/build/
 hardware/
+experiments/torus_gazebo/
 
 # Local settings and editor files
 .env

@@ -32,6 +32,8 @@ Expect six regions at approximately 0.5, 0.75, 1, 1.5, 2 and 3 m. Replay assigns
 
 With the ROS publisher running, use `./rviz.sh` for the current point cloud or `./rviz.sh --map` for a [3D map from still images](Docs/raspberry-pi.md#build-a-3d-map-from-still-images). The mapper uses measured camera positions and saves a coloured PLY file on the laptop.
 
+**One lens up, one down (220°, 360° view)?** Follow [Torus stereo](Docs/torus.md). The calibration file selects this mode.
+
 After Pi setup, run `./preview.sh` on the laptop to align both cameras. Press Q before starting the collection servers. For a live view during calibration, use `pi/client.py` with `--preview --collect` as shown in the guide.
 
 ## Directory map
@@ -47,7 +49,6 @@ After Pi setup, run `./preview.sh` on the laptop to align both cameras. Press Q 
 | `hardware/` | Created when collecting physical camera data, excluded from Git |
 | `tests/` | Offline tests and a live ROS topic check |
 | `Docs/` | Project PDFs and hardware guide |
-| `archive/` | Superseded ZMQ receiver prototype, backup and initial checklist |
 
 ## Existing Gazebo workflow
 

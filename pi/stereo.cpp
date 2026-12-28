@@ -65,6 +65,43 @@ static void orient(const Mat &src, Mat &dst, bool vertical, double shift, bool u
         dst = src;
 }
 
+// Torus mode: one lens looks up, the other down. Both images are unrolled onto a
+// cylinder around the baseline. Columns are azimuth (centre column = forward,
+// left of it = left) and row = cy - f*tan(elevation), so disparity is f*B/range
+// where range is the horizontal distance from the baseline axis.
+// R takes camera directions to the rig frame: x forward, y left, z up.
+static void torusMaps(const Mat &K, const Mat &D, const Mat &R, Size input, Size size, double f,
+                      double thetaMax, Mat &m1, Mat &m2, Mat &valid) {
+    Mat mx(size, CV_32F), my(size, CV_32F);
+    valid.create(size, CV_8U);
+    const Matx33d r = R;
+    const double fx = K.at<double>(0, 0), fy = K.at<double>(1, 1);
+    const double cx = K.at<double>(0, 2), cy = K.at<double>(1, 2);
+    const double *k = D.ptr<double>();
+    for (int y = 0; y < size.height; ++y)
+        for (int x = 0; x < size.width; ++x) {
+            double az = ((size.width - 1) * 0.5 - x) / f;
+            Vec3d d = r.t() * Vec3d(cos(az), sin(az), ((size.height - 1) * 0.5 - y) / f);
+            // atan2 keeps working beyond 90 degrees, unlike cv::fisheye.
+            double q = hypot(d[0], d[1]), t = atan2(q, d[2]), t2 = t * t;
+            double td = t * (1 + t2 * (k[0] + t2 * (k[1] + t2 * (k[2] + t2 * k[3]))));
+            double u = cx + fx * td * d[0] / q, v = cy + fy * td * d[1] / q;
+            bool ok = q > 0 && t <= thetaMax && u >= 0 && v >= 0 && u <= input.width - 1 &&
+                      v <= input.height - 1;
+            mx.at<float>(y, x) = ok ? float(u) : -10.f;
+            my.at<float>(y, x) = ok ? float(v) : -10.f;
+            valid.at<uchar>(y, x) = ok ? 255 : 0;
+        }
+    convertMaps(mx, my, m1, m2, CV_16SC2);
+}
+
+// Room for the search range below the image, and wrap the panorama at the back.
+static void padTorus(const Mat &src, Mat &dst, int nd, int block) {
+    Mat t;
+    copyMakeBorder(src, t, block, nd + block, 0, 0, BORDER_CONSTANT, Scalar(0));
+    copyMakeBorder(t, dst, 0, 0, block, block, BORDER_WRAP);
+}
+
 static void writeMat(const Mat &m) {
     CV_Assert(m.isContinuous());
     cout.write(reinterpret_cast<const char *>(m.data), m.total() * m.elemSize());
@@ -85,39 +122,64 @@ int main(int argc, char **argv) try {
     if (width < 64 || width > input.width || input.width > 4096 || input.height < 1 ||
         input.height > 3072)
         throw runtime_error("Check calibration and output width");
-    const double scale = double(width) / input.width;
-    const Size size(width, cvRound(input.height * scale));
-    if (abs(size.height - input.height * scale) > 1e-6)
-        throw runtime_error("Choose a width that preserves the aspect ratio");
-
-    Mat K, D, R, P, other;
+    Mat K, D, R, P, m1, m2, validB, validT;
+    const string model = (string)fs["model"];
+    const bool torus = model == "torus";
     fs[top ? "K1" : "K2"] >> K;
     fs[top ? "D1" : "D2"] >> D;
     fs[top ? "R1" : "R2"] >> R;
-    fs["P2"] >> P;
-    fs["P1"] >> other;
-    if (P.size() != Size(4, 3) || other.size() != P.size() ||
-        norm(P.colRange(0, 3), other.colRange(0, 3), NORM_INF) > 1e-4)
-        throw runtime_error("Need zero-disparity stereo calibration with matching intrinsics");
-    P.rowRange(0, 2) *= scale;
-    for (int i = 0; i < 2; ++i)
-        P.at<double>(i, 2) += (scale - 1) * 0.5;
-    const bool vertical = abs(P.at<double>(1, 3)) > abs(P.at<double>(0, 3));
-    const double shift = P.at<double>(vertical ? 1 : 0, 3);
-    if (!isfinite(shift) || shift == 0 || nd < 16 || nd % 16 ||
-        nd + block >= (vertical ? size.height : size.width) || block < 5 || block % 2 == 0 ||
-        block > 51 || block >= min(size.width, size.height))
-        throw runtime_error("Invalid projection or matcher settings for output size");
+    Size size;
+    bool vertical = true;
+    double shift = 0;
+    if (torus) {
+        const double f = width / (2 * CV_PI), baseline = (double)fs["baseline_m"];
+        const double thetaMax = (double)fs["theta_max_deg"] * CV_PI / 180;
+        if (!(baseline > 0) || !(thetaMax > CV_PI / 2) || thetaMax > CV_PI * 0.75)
+            throw runtime_error("Torus mode needs a baseline and lenses wider than 180 degrees");
+        if (nd < 16 || nd % 16 || block < 5 || block % 2 == 0 || block > 51)
+            throw runtime_error("Invalid matcher settings");
+        size = Size(width, 2 * (int)ceil(f * tan(thetaMax - CV_PI / 2)) + 1);
+        shift = -f * baseline;
+        P = (Mat_<double>(3, 4) << f, 0, (size.width - 1) * 0.5, 0, 0, f, (size.height - 1) * 0.5,
+             shift, 0, 0, 1, 0);
+        torusMaps(K, D, R, input, size, f, thetaMax, m1, m2, validB);
+        if (!top) {
+            Mat Kt, Dt, Rt, unused1, unused2;
+            fs["K1"] >> Kt;
+            fs["D1"] >> Dt;
+            fs["R1"] >> Rt;
+            torusMaps(Kt, Dt, Rt, input, size, f, thetaMax, unused1, unused2, validT);
+        }
+    } else {
+        const double scale = double(width) / input.width;
+        size = Size(width, cvRound(input.height * scale));
+        if (abs(size.height - input.height * scale) > 1e-6)
+            throw runtime_error("Choose a width that preserves the aspect ratio");
 
-    // Build fixed-point maps once. Remap straight to processing resolution.
-    Mat m1, m2;
-    string model = (string)fs["model"];
-    if (model == "fisheye")
-        fisheye::initUndistortRectifyMap(K, D, R, P.colRange(0, 3), size, CV_16SC2, m1, m2);
-    else if (model == "pinhole")
-        initUndistortRectifyMap(K, D, R, P.colRange(0, 3), size, CV_16SC2, m1, m2);
-    else
-        throw runtime_error("Unknown lens model");
+        Mat other;
+        fs["P2"] >> P;
+        fs["P1"] >> other;
+        if (P.size() != Size(4, 3) || other.size() != P.size() ||
+            norm(P.colRange(0, 3), other.colRange(0, 3), NORM_INF) > 1e-4)
+            throw runtime_error("Need zero-disparity stereo calibration with matching intrinsics");
+        P.rowRange(0, 2) *= scale;
+        for (int i = 0; i < 2; ++i)
+            P.at<double>(i, 2) += (scale - 1) * 0.5;
+        vertical = abs(P.at<double>(1, 3)) > abs(P.at<double>(0, 3));
+        shift = P.at<double>(vertical ? 1 : 0, 3);
+        if (!isfinite(shift) || shift == 0 || nd < 16 || nd % 16 ||
+            nd + block >= (vertical ? size.height : size.width) || block < 5 || block % 2 == 0 ||
+            block > 51 || block >= min(size.width, size.height))
+            throw runtime_error("Invalid projection or matcher settings for output size");
+
+        // Build fixed-point maps once. Remap straight to processing resolution.
+        if (model == "fisheye")
+            fisheye::initUndistortRectifyMap(K, D, R, P.colRange(0, 3), size, CV_16SC2, m1, m2);
+        else if (model == "pinhole")
+            initUndistortRectifyMap(K, D, R, P.colRange(0, 3), size, CV_16SC2, m1, m2);
+        else
+            throw runtime_error("Unknown lens model");
+    }
     // The rectified optical frame relative to the physical bottom optical frame.
     Mat rv;
     Rodrigues(R.t(), rv);
@@ -127,10 +189,12 @@ int main(int argc, char **argv) try {
          << "],\"width\":" << width << ",\"height\":" << size.height << ",\"intrinsics\":["
          << P.at<double>(0, 0) << "," << P.at<double>(1, 1) << "," << P.at<double>(0, 2) << ","
          << P.at<double>(1, 2) << "],\"rotation\":[" << rv.at<double>(0) << "," << rv.at<double>(1)
-         << "," << rv.at<double>(2) << "," << cos(angle / 2) << "]}" << endl;
+         << "," << rv.at<double>(2) << "," << cos(angle / 2) << "]"
+         << (torus ? ",\"projection\":\"cylinder\"" : "") << "}" << endl;
     Ptr<StereoBM> bm;
     if (!top) bm = StereoBM::create(nd, block);
-    Mat raw(input, CV_8UC3), upper(size, CV_8U), rect, gray, a, b, disp, aligned, rgb, depth;
+    Mat raw(input, CV_8UC3), upper(size, CV_8U), rect, gray, a, b, disp, aligned, rgb, depth,
+        padB, padT;
     while (cin.read((char *)raw.data, raw.total() * 3)) {
         remap(raw, rect, m1, m2, INTER_LINEAR);
         cvtColor(rect, gray, COLOR_BGR2GRAY);
@@ -138,10 +202,30 @@ int main(int argc, char **argv) try {
             writeMat(gray);
         } else {
             if (!cin.read((char *)upper.data, upper.total())) return 1;
-            orient(gray, b, vertical, shift);
-            orient(upper, a, vertical, shift);
+            if (torus) {
+                padTorus(gray, padB, nd, block);
+                padTorus(upper, padT, nd, block);
+            } else {
+                padB = gray;
+                padT = upper;
+            }
+            orient(padB, b, vertical, shift);
+            orient(padT, a, vertical, shift);
             bm->compute(b, a, disp);
             orient(disp, aligned, vertical, shift, true);
+            if (torus) {
+                aligned = aligned(Rect(Point(block, block), size));
+                // Both lenses must see the point, otherwise the match is meaningless.
+                for (int y = 0; y < size.height; ++y) {
+                    auto row = aligned.ptr<short>(y);
+                    for (int x = 0; x < size.width; ++x) {
+                        int other = y + (row[x] + 8) / 16;
+                        if (row[x] <= 0 || !validB.at<uchar>(y, x) || other >= size.height ||
+                            !validT.at<uchar>(other, x))
+                            row[x] = 0;
+                    }
+                }
+            }
             // OpenCV uses 1/16 pixel units. Keep invalid pixels as NaN for ROS.
             depth.create(size, CV_32F);
             const float factor = float(16 * abs(shift));

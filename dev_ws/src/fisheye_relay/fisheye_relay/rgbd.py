@@ -1,6 +1,7 @@
 """Laptop publisher. Request one frame from the lower Pi on each timer tick."""
 from array import array
 
+import numpy as np
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import TransformStamped
@@ -13,10 +14,36 @@ from .transport import capture
 
 OPTICAL = 'fisheye_bottom_optical_frame'
 RECTIFIED = 'fisheye_bottom_rect_optical_frame'
+LINK = 'fisheye_link'
+
+
+def cylinder_points(w, h, f, cx, cy, depth):
+    """XYZ in fisheye_link. Depth holds the horizontal distance from the rig axis."""
+    rho = np.frombuffer(depth, '<f4').reshape(h, w)
+    az = (cx - np.arange(w)) / f
+    up = (cy - np.arange(h)) / f
+    return np.stack([rho*np.cos(az), rho*np.sin(az), rho*up[:, None]], axis=-1).astype('<f4')
+
+
+def make_cloud(header, w, h, f, cx, cy, rgb, depth):
+    from sensor_msgs.msg import PointCloud2, PointField
+    points = np.empty((h, w, 4), '<f4')
+    points[..., :3] = cylinder_points(w, h, f, cx, cy, depth)
+    c = np.frombuffer(rgb, np.uint8).reshape(h, w, 3).astype('<u4')
+    points[..., 3] = (c[..., 0] << 16 | c[..., 1] << 8 | c[..., 2]).view('<f4')
+    msg = PointCloud2(header=header, width=w, height=h, is_bigendian=False,
+                      point_step=16, row_step=16*w, is_dense=False)
+    msg.fields = [PointField(name=n, offset=4*i, datatype=PointField.FLOAT32, count=1)
+                  for i, n in enumerate(('x', 'y', 'z', 'rgb'))]
+    msg.data = array('B', points.tobytes())
+    return msg
 
 
 def make_messages(meta, rgb, depth, number):
-    header = Header(frame_id=RECTIFIED)
+    # A cylinder has no pinhole intrinsics. Its data lives in the rig frame and
+    # is published as a point cloud instead of CameraInfo.
+    cylinder = meta.get('projection') == 'cylinder'
+    header = Header(frame_id=LINK if cylinder else RECTIFIED)
     header.stamp.sec, header.stamp.nanosec = divmod(meta['stamp_ns'], 1000000000)
     w, h = meta['width'], meta['height']
 
@@ -28,11 +55,14 @@ def make_messages(meta, rgb, depth, number):
 
     # Both planes are already rectified and use the lower camera as their origin.
     fx, fy, cx, cy = map(float, meta['intrinsics'])
-    info = CameraInfo(header=header, width=w, height=h, distortion_model='plumb_bob')
-    info.d = [0.] * 5
-    info.k = [fx, 0., cx, 0., fy, cy, 0., 0., 1.]
-    info.r = [1., 0., 0., 0., 1., 0., 0., 0., 1.]
-    info.p = [fx, 0., cx, 0., 0., fy, cy, 0., 0., 0., 1., 0.]
+    if cylinder:
+        info = make_cloud(header, w, h, fx, cx, cy, rgb, depth)
+    else:
+        info = CameraInfo(header=header, width=w, height=h, distortion_model='plumb_bob')
+        info.d = [0.] * 5
+        info.k = [fx, 0., cx, 0., fy, cy, 0., 0., 1.]
+        info.r = [1., 0., 0., 0., 1., 0., 0., 0., 1.]
+        info.p = [fx, 0., cx, 0., 0., fy, cy, 0., 0., 0., 1., 0.]
 
     regions = ObjectArray(header=header, frame_number=number, skew_ns=meta['skew_ns'],
                           compute_ms=float(meta['compute_ms']), replay=meta['replay'])
@@ -42,7 +72,7 @@ def make_messages(meta, rgb, depth, number):
     return image(rgb, 'rgb8', 3), image(depth, '32FC1', 4), info, regions
 
 
-def transforms(stamp, rotation):
+def transforms(stamp, rotation, cylinder=False):
     def transform(parent, child, q):
         msg = TransformStamped()
         msg.header.frame_id = parent
@@ -53,7 +83,11 @@ def transforms(stamp, rotation):
         return msg
 
     # fisheye_link is at the lower lens, x forward, y left, z up.
-    return [transform('fisheye_link', OPTICAL, [-0.5, 0.5, -0.5, 0.5]),
+    if cylinder:
+        # The lower lens looks down. Rotation is the rig seen from the lens, so invert it.
+        x, y, z, w = rotation
+        return [transform(LINK, OPTICAL, [-x, -y, -z, w])]
+    return [transform(LINK, OPTICAL, [-0.5, 0.5, -0.5, 0.5]),
             transform(OPTICAL, RECTIFIED, rotation)]
 
 
@@ -70,6 +104,7 @@ class RGBD(Node):
         self.depth = self.create_publisher(Image, '/fisheye/depth/image_rect', 1)
         self.rgb_info = self.create_publisher(CameraInfo, '/fisheye/color/camera_info', 1)
         self.depth_info = self.create_publisher(CameraInfo, '/fisheye/depth/camera_info', 1)
+        self.cloud = None
         self.objects = self.create_publisher(ObjectArray, '/fisheye/objects', 1)
         self.tf = StaticTransformBroadcaster(self)
         self.rotation = None
@@ -84,12 +119,18 @@ class RGBD(Node):
         except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
             self.get_logger().warn(f'Frame skipped: {exc}', throttle_duration_sec=5.0)
             return
+        cylinder = meta.get('projection') == 'cylinder'
         if self.rotation != meta['rotation']:
             self.rotation = meta['rotation']
-            self.tf.sendTransform(transforms(info.header.stamp, self.rotation))
+            self.tf.sendTransform(transforms(info.header.stamp, self.rotation, cylinder))
             self.get_logger().info(f'{info.width}x{info.height}, replay={meta["replay"]}')
-        self.rgb_info.publish(info)
-        self.depth_info.publish(info)
+        if cylinder:
+            if self.cloud is None:
+                self.cloud = self.create_publisher(type(info), '/fisheye/points', 1)
+            self.cloud.publish(info)
+        else:
+            self.rgb_info.publish(info)
+            self.depth_info.publish(info)
         self.rgb.publish(color)
         self.depth.publish(distance)
         self.objects.publish(objects)
