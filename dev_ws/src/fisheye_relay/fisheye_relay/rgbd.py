@@ -102,8 +102,8 @@ class RGBD(Node):
             raise ValueError('Check lead_ms and period_ms')
         self.rgb = self.create_publisher(Image, '/fisheye/color/image_rect', 1)
         self.depth = self.create_publisher(Image, '/fisheye/depth/image_rect', 1)
-        self.rgb_info = self.create_publisher(CameraInfo, '/fisheye/color/camera_info', 1)
-        self.depth_info = self.create_publisher(CameraInfo, '/fisheye/depth/camera_info', 1)
+        # The first frame tells which of these the rig needs.
+        self.infos = []
         self.cloud = None
         self.objects = self.create_publisher(ObjectArray, '/fisheye/objects', 1)
         self.tf = StaticTransformBroadcaster(self)
@@ -129,8 +129,11 @@ class RGBD(Node):
                 self.cloud = self.create_publisher(type(info), '/fisheye/points', 1)
             self.cloud.publish(info)
         else:
-            self.rgb_info.publish(info)
-            self.depth_info.publish(info)
+            if not self.infos:
+                self.infos = [self.create_publisher(CameraInfo, f'/fisheye/{name}/camera_info', 1)
+                              for name in ('color', 'depth')]
+            for publisher in self.infos:
+                publisher.publish(info)
         self.rgb.publish(color)
         self.depth.publish(distance)
         self.objects.publish(objects)
