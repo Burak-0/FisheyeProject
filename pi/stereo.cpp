@@ -65,6 +65,25 @@ static void orient(const Mat &src, Mat &dst, bool vertical, double shift, bool u
         dst = src;
 }
 
+// The torus maps read K, D and R directly, so a damaged file must stop here.
+static void readLens(const FileStorage &fs, const string &number, Mat &K, Mat &D, Mat &R) {
+    auto read = [&](const string &name, int count, Mat &m) {
+        fs[name + number] >> m;
+        if (m.total() != size_t(count) || m.channels() != 1 || !checkRange(m))
+            throw runtime_error("Missing or invalid " + name + number + " in calibration");
+        m.convertTo(m, CV_64F);
+    };
+    read("K", 9, K);
+    read("D", 4, D);
+    read("R", 9, R);
+    K = K.reshape(1, 3);
+    R = R.reshape(1, 3);
+    if (!(K.at<double>(0, 0) > 0 && K.at<double>(1, 1) > 0))
+        throw runtime_error("Invalid focal length in K" + number);
+    if (norm(R * R.t(), Mat::eye(3, 3, CV_64F), NORM_INF) > 1e-3)
+        throw runtime_error("R" + number + " is not a rotation");
+}
+
 // Torus mode: one lens looks up, the other down. Both images are unrolled onto a
 // cylinder around the baseline. Columns are azimuth (centre column = forward,
 // left of it = left) and row = cy - f*tan(elevation), so disparity is f*B/range
@@ -125,17 +144,23 @@ int main(int argc, char **argv) try {
     Mat K, D, R, P, m1, m2, validB, validT;
     const string model = (string)fs["model"];
     const bool torus = model == "torus";
-    fs[top ? "K1" : "K2"] >> K;
-    fs[top ? "D1" : "D2"] >> D;
-    fs[top ? "R1" : "R2"] >> R;
+    if (torus) {
+        readLens(fs, top ? "1" : "2", K, D, R);
+    } else {
+        fs[top ? "K1" : "K2"] >> K;
+        fs[top ? "D1" : "D2"] >> D;
+        fs[top ? "R1" : "R2"] >> R;
+    }
     Size size;
     bool vertical = true;
     double shift = 0;
     if (torus) {
         const double f = width / (2 * CV_PI), baseline = (double)fs["baseline_m"];
         const double thetaMax = (double)fs["theta_max_deg"] * CV_PI / 180;
-        if (!(baseline > 0) || !(thetaMax > CV_PI / 2) || thetaMax > CV_PI * 0.75)
-            throw runtime_error("Torus mode needs a baseline and lenses wider than 180 degrees");
+        if (!(baseline > 0 && baseline < 2))
+            throw runtime_error("baseline_m must be in metres, between 0 and 2");
+        if (!(thetaMax > CV_PI / 2) || thetaMax > CV_PI * 0.75)
+            throw runtime_error("Torus mode needs lenses wider than 180 degrees");
         if (nd < 16 || nd % 16 || block < 5 || block % 2 == 0 || block > 51)
             throw runtime_error("Invalid matcher settings");
         size = Size(width, 2 * (int)ceil(f * tan(thetaMax - CV_PI / 2)) + 1);
@@ -145,9 +170,7 @@ int main(int argc, char **argv) try {
         torusMaps(K, D, R, input, size, f, thetaMax, m1, m2, validB);
         if (!top) {
             Mat Kt, Dt, Rt, unused1, unused2;
-            fs["K1"] >> Kt;
-            fs["D1"] >> Dt;
-            fs["R1"] >> Rt;
+            readLens(fs, "1", Kt, Dt, Rt);
             torusMaps(Kt, Dt, Rt, input, size, f, thetaMax, unused1, unused2, validT);
         }
     } else {
@@ -193,6 +216,9 @@ int main(int argc, char **argv) try {
          << (torus ? ",\"projection\":\"cylinder\"" : "") << "}" << endl;
     Ptr<StereoBM> bm;
     if (!top) bm = StereoBM::create(nd, block);
+    // Something nearer than f*B/(nd-1) has no correct match and would get a random far distance.
+    // Matching in both directions removes most of these.
+    if (!top && torus) bm->setDisp12MaxDiff(1);
     Mat raw(input, CV_8UC3), upper(size, CV_8U), rect, gray, a, b, disp, aligned, rgb, depth,
         padB, padT;
     while (cin.read((char *)raw.data, raw.total() * 3)) {

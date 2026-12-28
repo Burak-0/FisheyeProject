@@ -138,27 +138,35 @@ def rms(errors):
 
 
 def calibrate(views, board, size, f0):
-    """views = [{1: corners or missing, 2: ...}]. Returns intrinsics, R, T and errors."""
+    """views = [{1: corners or missing, 2: ...}]. Returns intrinsics, R, T and errors.
+
+    Corners that do not fit their lens are removed from views, so nothing uses them later."""
     w, h = size
     lens = {}
     for cam in (1, 2):
-        seen = [v[cam] for v in views if cam in v]
         p = np.array([f0, (w-1)/2, (h-1)/2, 0., 0.])
         for _ in range(2):      # second pass drops views with a wrong corner grid
-            poses = [first_pose(p, uv, board) for uv in seen]
-            seen = [uv for uv, q in zip(seen, poses) if q is not None]
-            poses = [q for q in poses if q is not None]
+            seen, poses = [], []
+            for v in views:
+                q = first_pose(p, v[cam], board) if cam in v else None
+                if q is None:
+                    v.pop(cam, None)
+                else:
+                    seen.append(v)
+                    poses.append(q)
             if len(seen) < 8:
                 raise SystemExit(f'cam{cam}: only {len(seen)} usable views, need at least 8')
             x = np.concatenate([p] + poses)
-            blocks = [(lambda q, uv=uv: (rays_to_pixels(q[:5], move(q[5:], board)) - uv).ravel(),
-                       np.r_[0:5, 5+6*i:11+6*i]) for i, uv in enumerate(seen)]
+            blocks = [(lambda q, uv=v[cam]: (rays_to_pixels(q[:5], move(q[5:], board)) - uv).ravel(),
+                       np.r_[0:5, 5+6*i:11+6*i]) for i, v in enumerate(seen)]
             x = solve(x, blocks)
             p = x[:5]
             err = [fn(x[idx]).reshape(-1, 2) for fn, idx in blocks]
             each = np.array([rms([e]) for e in err])
-            seen = [uv for uv, e in zip(seen, each) if e < max(1.5, 4*np.median(each))]
-        lens[cam] = p, rms(err), len(seen)
+            for v, e in zip(seen, each):
+                if e >= max(1.5, 4*np.median(each)):
+                    del v[cam]
+        lens[cam] = p, rms(err), sum(cam in v for v in views)
 
     shared = [v for v in views if 1 in v and 2 in v]
     p1, p2 = lens[1][0], lens[2][0]
@@ -232,6 +240,7 @@ def main():
     ap.add_argument('--fov', type=float, default=220, help='usable lens field of view in degrees')
     ap.add_argument('--focal-mm', type=float, default=0.76, help='lens focal length, starting value')
     ap.add_argument('--sensor-mm', type=float, default=3.67, help='sensor width, 3.67 for OV5647')
+    ap.add_argument('--max-rms', type=float, default=1., help='do not write a stereo fit worse than this, in pixels')
     ap.add_argument('--out', default='.')
     a = ap.parse_args()
     if (a.cols + a.rows) % 2 == 0:
@@ -282,7 +291,14 @@ def main():
     diff = np.degrees(np.concatenate(diff))
     print(f'azimuth mismatch: mean {diff.mean():.3f} deg, max {diff.max():.3f} deg')
     if max(tilt) > 90:
-        raise SystemExit('The cameras seem swapped. cam1 must be the upper one, looking up.')
+        raise SystemExit('The lenses seem to look at each other. cam1 must look up and cam2 down.')
+    if not stereo <= a.max_rms:
+        raise SystemExit(f'Stereo RMS {stereo:.3f} px is above {a.max_rms:g} px, calibration.yml was not written. '
+                         'Did a lens move between the pairs? Take them again.')
+    if stereo > .5:
+        print('Warning: stereo RMS above 0.5 px. Distances can be wrong, better take the pairs again.')
+    # A swapped rig fits just as well, it only looks upside down.
+    print('Check that cam1 is the upper camera. If they are swapped, left and right are swapped too.')
 
     os.makedirs(a.out, exist_ok=True)
     path = os.path.join(a.out, 'calibration.yml')

@@ -92,6 +92,8 @@ Keep the two camera terminals from step 3 running (`--collect --width 1296 --hei
 python3 pi/client.py --host "$BOTTOM_IP" --preview --collect hardware/pairs
 ```
 
+First cover the **upper** lens with your hand: the picture named "Upper camera" must go dark. If the other one does, the cameras are swapped. The calibration cannot notice this, and left and right would be swapped in every result.
+
 Space saves a pair, Q quits. Hold the board still for each photo.
 
 1. **At least 12 pairs around the rig:** board at the same height as the rig, 50 to 60 cm away, one every 30°. Both cameras must see the whole board.

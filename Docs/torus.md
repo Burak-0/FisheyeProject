@@ -42,7 +42,8 @@ cd ~/project/experiments
 python3 calibrate_torus.py ../hardware/pairs --square 0.025 --fov 220 --out ../hardware/calibration
 ```
 
-Aim for a stereo RMS below 0.5 px. In simulation an uncorrected 0.5 degree error in the direction of the
+Aim for a stereo RMS below 0.5 px. Above 1 px the file is not written (`--max-rms`). A lens that moved by 1
+degree can stay near 0.5 px, so also compare the baseline with a ruler. In simulation an uncorrected 0.5 degree error in the direction of the
 lower camera gave a mean error of 8 cm and a maximum of 28.8 cm, so redo the calibration after any knock to the rig.
 
 ## Run
@@ -85,5 +86,9 @@ Add `--live` for a window that follows boards moved in Gazebo. The lens in Gazeb
 
 ## Known limits
 
+- The search range sets the nearest measurable distance: `f*B/(disparities - 1)` with `f = width/(2*pi)`.
+  With `--width 832`, the default 48 disparities and B = 12 cm this is 0.34 m. `--disparities 96` reaches the
+  17 cm from the mounting section, but takes longer on the Pi. A nearer object
+  is not measured and can leave wrong points in the depth image.
 - An object straight behind the rig is split between the left and right image edges and counted twice.
 - Walls inside `--max-depth` are reported as regions too.
