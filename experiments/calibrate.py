@@ -28,7 +28,7 @@ CRIT = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 100, 1e-7)
 
 def find_corners(gray, pattern):
     ok, c = cv2.findChessboardCorners(
-        gray, pattern, cv2.CALIB_CB_ADAPTIVE_THRESH | cv2.CALIB_CB_NORMALIZE_IMAGE)
+        gray, pattern, flags=cv2.CALIB_CB_ADAPTIVE_THRESH | cv2.CALIB_CB_NORMALIZE_IMAGE)
     if not ok:
         return None
     return cv2.cornerSubPix(gray, c, (5, 5), (-1, -1),

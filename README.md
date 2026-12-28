@@ -28,9 +28,9 @@ Run each block in its own laptop terminal, from the project root. The host needs
 
 Expect six regions at approximately 0.5, 0.75, 1, 1.5, 2 and 3 m. Replay assigns synthetic timestamps and zero skew. It cannot measure camera synchronization. Stop the servers and publisher with Ctrl+C before using real cameras. Use `sudo docker` for direct Docker commands if your account requires it.
 
-**Connecting the hardware?** Follow [Pi setup, calibration and live testing](Docs/raspberry-pi.md). Physical cameras need their own calibration after mounting.
+**Connecting the hardware?** Follow [Pi setup, calibration and live testing](https://github.com/Burak-0/FisheyeProject/blob/ec457349b071b578956465b1f364108e8061bcb7/Docs/raspberry-pi.md). Physical cameras need their own calibration after mounting.
 
-With the ROS publisher running, use `./rviz.sh` for the current point cloud or `./rviz.sh --map` for a [3D map from still images](Docs/raspberry-pi.md#build-a-3d-map-from-still-images). The mapper uses measured camera positions and saves a coloured PLY file on the laptop.
+With the ROS publisher running, use `./rviz.sh` for the current point cloud or `./rviz.sh --map` for a [3D map from still images](https://github.com/Burak-0/FisheyeProject/blob/ec457349b071b578956465b1f364108e8061bcb7/Docs/raspberry-pi.md#build-a-3d-map-from-still-images). The mapper uses measured camera positions and saves a coloured PLY file on the laptop.
 
 **One lens up, one down (220°, 360° view)?** Follow [Torus stereo](Docs/torus.md). The calibration file selects this mode.
 

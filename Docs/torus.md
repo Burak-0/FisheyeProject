@@ -5,7 +5,8 @@ views overlap in a ring around the rig: 360 degrees of azimuth and about 40 degr
 (20 above and 20 below the horizon). (220 + 220) - 360 = 80 counts both sides of the cross-section.
 
 `cam1` / Pi A is the **upper lens looking up**. `cam2` / Pi B is the **lower lens looking down**.
-The servers, trigger protocol and capture commands are unchanged. `model: torus` in
+The servers, trigger protocol and capture commands are unchanged. Network and Pi setup are in the
+[earlier hardware guide](https://github.com/Burak-0/FisheyeProject/blob/ec457349b071b578956465b1f364108e8061bcb7/Docs/raspberry-pi.md), sections 1 to 4. `model: torus` in
 `calibration.yml` switches the worker to this mode. Pinhole and fisheye calibrations work as before.
 
 | Part | What changes in torus mode |
