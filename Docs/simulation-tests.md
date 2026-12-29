@@ -47,6 +47,27 @@ python3 experiments/slam_room.py --room posters --noise 8 --out hardware/slam/po
 
 Then run `./slam.sh hardware/slam/posters8` on the laptop.
 
+## Calibration of a distorted lens
+
+The 20 Gazebo calibration pairs in `experiments/calib_B` were bent by a known lens distortion and given to `calibrate.py`, which does not know the values. The distortion is applied afterwards because Gazebo Fortress ignores its own `<distortion>` setting with the ogre2 renderer. True focal length 369.50 px, true distance between the cameras 100 mm.
+
+![Straight Gazebo picture and the same picture with strong distortion](images/lens-distortion.jpg)
+
+| Lens model | Distortion | k1 given | k1 found | Focal length | Camera distance | Stereo RMS | Largest lens error |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Standard | none | 0 | 0.0000 | 369.56 px | 100.05 mm | 0.039 px | 0.12 px |
+| Standard | low | -0.020 | -0.0199 | 369.43 px | 100.05 mm | 0.051 px | 0.07 px |
+| Standard | medium | -0.050 | -0.0498 | 369.31 px | 100.10 mm | 0.053 px | 0.20 px |
+| Standard | high | -0.100 | -0.0999 | 369.42 px | 100.03 mm | 0.056 px | 0.07 px |
+| Fisheye | none | 0 | -0.0013 | 369.50 px | 100.02 mm | 0.072 px | 0.04 px |
+| Fisheye | low | -0.020 | -0.0204 | 369.68 px | 100.02 mm | 0.073 px | 0.23 px |
+| Fisheye | medium | -0.050 | -0.0492 | 369.39 px | 100.02 mm | 0.074 px | 0.10 px |
+| Fisheye | high | -0.100 | -0.1002 | 369.42 px | 100.00 mm | 0.078 px | 0.07 px |
+
+The last column compares the complete lens curve up to 55° from the axis, because the coefficients can compensate each other.
+
+The medium fisheye case also reproduced the collapsed focal length of 0.0013 px from the real rig. The lens calibration was fine. OpenCV takes the output scale from the image edges, no board had been near them, and the lens model was undefined there. `calibrate.py` now uses the focal length of the lens in that case. Repeat with `python3 experiments/distortion_test.py`.
+
 ## Wider depth image
 
 Synthetic pictures of an ideal 160° (diagonal) fisheye lens, 11.7 cm apart, 640×480, 112 disparities. The front wall is 2 m away. Errors are medians.
