@@ -4,7 +4,8 @@ import math
 import socket
 import time
 
-TIMEOUT = 15
+TIMEOUT = 60  # One answer. A Pi 1 can need more than 13 s for a frame.
+CONNECT_TIMEOUT = 5
 MAX_HEADER = 65536
 PROBES = 3
 
@@ -100,8 +101,14 @@ def validate_rgbd(meta):
             raise ValueError('Invalid object')
 
 
+def connect(host, port):
+    sock = socket.create_connection((host, port), timeout=CONNECT_TIMEOUT)
+    sock.settimeout(TIMEOUT)
+    return sock
+
+
 def capture(host, port=5602, mode='rgbd', lead_ms=300):
-    with socket.create_connection((host, port), timeout=TIMEOUT) as sock:
+    with connect(host, port) as sock:
         with sock.makefile('rb') as stream:
             delay, offset = measure_clock(sock, stream)
             target = clock_ns() + lead_ms * 1000000

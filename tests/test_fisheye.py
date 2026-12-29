@@ -48,12 +48,20 @@ class Fisheye(unittest.TestCase):
 
         workers = []
         try:
-            for role in ('top', 'bottom'):
-                args = SimpleNamespace(role=role, calibration=path, width=320, disparities=32,
-                                       block=9, min_area=250, max_depth=3.5)
-                workers.append(Worker(args))
+            for split in (False, True):
+                for role in ('top', 'bottom'):
+                    args = SimpleNamespace(role=role, calibration=path, width=320, disparities=32,
+                                           block=9, min_area=250, max_depth=3.5, split=split)
+                    workers.append(Worker(args))
             _, (upper,) = workers[0].run(frames[0])
             _, (_, depth) = workers[1].run(frames[1], upper)
+            # Both boards share the matching. The result must not change.
+            top, bottom = workers[2:]
+            _, (upper,) = top.run(frames[0])
+            bottom.begin(frames[1])
+            half = top.match(bottom.strip())
+            _, (_, shared) = bottom.finish(upper, lambda size: half)
+            self.assertEqual(shared, depth)
             patch = np.frombuffer(depth, '<f4').reshape(240, 320)[60:180, 80:240]
             self.assertGreater(np.isfinite(patch).mean(), .9)
             self.assertAlmostEqual(float(np.nanmedian(patch)), 1., delta=.01)

@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from transport import (TIMEOUT, clock_ns, header, line, measure_clock, pixels,
+from transport import (TIMEOUT, clock_ns, connect, header, line, measure_clock, pixels,
                        read_bytes, receive_trigger, response)
 
 
@@ -65,10 +65,16 @@ class Worker:
     def __init__(self, args):
         path = Path(__file__).parent / 'build' / 'stereo'
         self.calib = hashlib.sha256(args.calibration.read_bytes()).hexdigest()
-        self.proc = subprocess.Popen([
+        self.board = 'upper' if args.role == 'top' else 'lower'
+        self.command = [
             str(path), args.role, str(args.calibration), str(args.width),
-            str(args.disparities), str(args.block), str(args.min_area), str(args.max_depth), '1'
-        ], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            str(args.disparities), str(args.block), str(args.min_area), str(args.max_depth), '1',
+            str(int(args.split))]
+        self.start()
+
+    def start(self):
+        self.busy = False  # True while the program waits for the rest of a frame.
+        self.proc = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         try:
             self.info = header(self.proc.stdout)
             self.n = pixels(self.info)
@@ -76,25 +82,64 @@ class Worker:
             self.close()
             raise
 
-    def run(self, raw, gray=None):
-        # The worker expects exactly one fixed-size image per camera.
-        w, h = self.info['input']
-        if len(raw) != w*h*3 or (gray is not None and len(gray) != self.n):
+    def send(self, data, size):
+        if len(data) != size:
             raise ValueError('Unexpected frame length')
-        self.proc.stdin.write(raw)
-        if gray is not None:
-            self.proc.stdin.write(gray)
+        self.proc.stdin.write(data)
         self.proc.stdin.flush()
+
+    def begin(self, raw):
+        """Start rectifying this board's own image. The worker expects fixed-size images."""
+        self.busy = True
+        w, h = self.info['input']
+        self.send(raw, w*h*3)
+
+    def strip(self):
+        """Lower board, split matching: the rows of its image that the upper board needs."""
+        return read_bytes(self.proc.stdout, self.info['split'][0])
+
+    def match(self, strip):
+        """Upper board, split matching: disparities of the shared rows."""
+        self.send(strip, self.info['split'][0])
+        half = read_bytes(self.proc.stdout, self.info['split'][1])
+        self.busy = False
+        return half
+
+    def finish(self, gray, other_half=None):
+        """Lower board only. `other_half(size)` gets the disparities of the upper board."""
+        self.send(gray, self.n)
+        if self.info['split']:
+            size = self.info['split'][1]
+            self.send(other_half(size), size)
+        meta = header(self.proc.stdout)
+        planes = [read_bytes(self.proc.stdout, self.n*3), read_bytes(self.proc.stdout, self.n*4)]
+        if not isinstance(meta, dict):
+            raise ValueError('The stereo program is older than rig.py. Run setup.sh on this Pi.')
+        self.busy = False
+        return meta, planes
+
+    def run(self, raw, gray=None):
+        self.begin(raw)
         if gray is None:
-            return {}, [read_bytes(self.proc.stdout, self.n)]
-        objects = header(self.proc.stdout)
-        return {'objects': objects}, [read_bytes(self.proc.stdout, self.n*3),
-                                      read_bytes(self.proc.stdout, self.n*4)]
+            planes = [read_bytes(self.proc.stdout, self.n)]
+            self.busy = bool(self.info['split'])
+            return {}, planes
+        return self.finish(gray)
+
+    def exit_code(self):
+        """None while the program runs. A dying program closes its pipes a little earlier."""
+        try:
+            return self.proc.wait(.5)
+        except subprocess.TimeoutExpired:
+            return None
 
     def close(self):
         self.proc.terminate()
         self.proc.wait()
-        self.proc.stdin.close()
+        try:
+            self.proc.stdin.close()
+        except OSError:
+            pass  # Unsent bytes of a program that stopped.
         self.proc.stdout.close()
 
 
@@ -115,7 +160,7 @@ def serve_one(args, camera, worker, request):
         return result, planes
 
     # Both cameras aim for the same instant, each in its own boot clock.
-    with socket.create_connection((args.top, args.top_port), timeout=TIMEOUT) as sock:
+    with connect(args.top, args.top_port) as sock:
         with sock.makefile('rb') as stream:
             delay, offset = measure_clock(sock, stream)
             if target <= clock_ns():
@@ -123,38 +168,62 @@ def serve_one(args, camera, worker, request):
             top_request = dict(mode=mode, target_ns=target + offset)
             sock.sendall(line(top_request))
             stamp, raw = camera.grab(target)
+            waiting = time.monotonic()
+            if worker:
+                worker.begin(raw)  # Runs while the upper board prepares its image.
             top = response(stream, top_request, 'top')
-            for key in ('width', 'height', 'calibration', 'replay'):
-                if top[key] != result[key]:
+            for key in ('width', 'height', 'calibration', 'replay', 'split'):
+                if top.get(key) != result.get(key):
                     raise ValueError(f'Camera settings differ: {key}')
             # Report the exposure difference for each pair, including still scenes.
             skew = abs(top['stamp_ns'] - offset - stamp)
             upper = read_bytes(stream, pixels(top) * (1 if worker else 3))
-    result.update(kind=mode, stamp_ns=stamp, skew_ns=skew, top_rtt_ns=delay)
-    if not worker:
-        return result, [upper, raw]
-    start = time.monotonic()
-    meta, planes = worker.run(raw, upper)
+            result.update(kind=mode, stamp_ns=stamp, skew_ns=skew, top_rtt_ns=delay)
+            if not worker:
+                return result, [upper, raw]
+            start = time.monotonic()
+            if info['split']:
+                sock.sendall(worker.strip())
+
+            def other_half(size):
+                try:
+                    return read_bytes(stream, size)
+                except (OSError, ValueError) as exc:
+                    raise ValueError('The upper board stopped answering while matching. '
+                                     'See its terminal.') from exc
+            meta, planes = worker.finish(upper, other_half)
+    meta['stages_ms'] = dict(upper=1000*(start-waiting), **meta['stages_ms'])
     result.update(meta, compute_ms=round(1000*(time.monotonic()-start), 2))
     return result, planes
 
 
 def handle(conn, args, camera, worker):
     conn.settimeout(TIMEOUT)
+    replied = False
     try:
         with conn.makefile('rb') as stream:
             request = receive_trigger(conn, stream)
-        meta, planes = serve_one(args, camera, worker, request)
-        reply = line(meta)
+            meta, planes = serve_one(args, camera, worker, request)
+            reply = line(meta)
+            replied = True
+            conn.sendall(reply)
+            for plane in planes:
+                conn.sendall(plane)
+            if worker and worker.busy:  # Upper board with split matching.
+                conn.sendall(worker.match(read_bytes(stream, worker.info['split'][0])))
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        print(f'Frame rejected: {exc}', file=sys.stderr)
-        if worker and worker.proc.poll() is not None:
-            raise RuntimeError('Stereo worker exited') from exc
-        conn.sendall(line({'error': str(exc)}))
-        return
-    conn.sendall(reply)
-    for plane in planes:
-        conn.sendall(plane)
+        reason = str(exc)
+        code = worker.exit_code() if worker and worker.busy else None
+        if code is not None:
+            reason = f'The stereo program stopped on the {worker.board} board (exit code {code}). It is restarted.'
+        print(f'Frame rejected: {reason}', file=sys.stderr)
+        if not replied:
+            conn.sendall(line({'error': reason}))
+    finally:
+        if worker and worker.busy:
+            # A half-finished frame would be mixed with the next one.
+            worker.close()
+            worker.start()
 
 
 def main():
@@ -171,6 +240,7 @@ def main():
     ap.add_argument('--height', type=int, default=480, help='capture height in collect mode')
     ap.add_argument('--disparities', type=int, default=48)
     ap.add_argument('--block', type=int, default=9)
+    ap.add_argument('--split', action='store_true', help='share the matching between both boards, set it on both')
     ap.add_argument('--min-area', type=int, default=500)
     ap.add_argument('--max-depth', type=float, default=3.5)
     ap.add_argument('--replay', type=Path, help='use a saved image instead of a CSI camera')

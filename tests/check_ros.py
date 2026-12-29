@@ -93,7 +93,7 @@ def main():
         for key, msg_type in topics.items():
             qos = qos_profile_sensor_data if key == 'points' else 1
             node.create_subscription(msg_type, '/fisheye/' + key, lambda m, k=key: on_msg(k, m), qos)
-        end = time.monotonic() + 30
+        end = time.monotonic() + 90
         while time.monotonic() < end:
             rclpy.spin_once(node, timeout_sec=0.5)
             for messages in pending.values():

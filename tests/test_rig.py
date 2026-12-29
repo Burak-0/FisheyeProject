@@ -48,12 +48,13 @@ class Pair(unittest.TestCase):
         self.jobs = []
         self.errors = []
         self.offsets = {}
+        self.connect_timeouts = []
         self.addCleanup(self.finish)
         for port, role, cam in [(5601, 'top', 1), (5602, 'bottom', 2)]:
             image = ROOT / f'experiments/disparity_B/cam{cam}.png'
             args = SimpleNamespace(role=role, width=640, height=480, replay=image,
                                    top='top', top_port=5601,
-                                   disparities=48, block=9, min_area=500, max_depth=3.5,
+                                   disparities=48, block=9, min_area=500, max_depth=3.5, split=False,
                                    calibration=ROOT / 'experiments/results_B/calibration.yml')
             camera = rig.Camera((1280, 960), image)
             self.boards[port] = [args, camera, None]
@@ -66,7 +67,7 @@ class Pair(unittest.TestCase):
         cr, sw = os.pipe()
         sr, cw = os.pipe()
         client, server = Pipe(cr, cw), Pipe(sr, sw)
-        client.settimeout(timeout)
+        self.connect_timeouts.append(timeout)
 
         def run():
             threading.current_thread().boot_offset = self.offsets.get(address[1], 0)
@@ -91,9 +92,14 @@ class Pair(unittest.TestCase):
                 worker.close()
         self.assertEqual(self.errors, [])
 
-    def workers(self, full=False):
+    def workers(self, full=False, **options):
+        for job in self.jobs:
+            job.join(10)  # A board may still restart its program after an error.
         for board in self.boards.values():
             a = board[0]
+            vars(a).update(options)
+            if board[2]:
+                board[2].close()
             if full:
                 a.width, a.disparities, a.block, a.min_area = 1280, 96, 15, 1000
             board[2] = rig.Worker(a)
@@ -126,6 +132,109 @@ class Pair(unittest.TestCase):
             patch = np.s_[450:510, x-30:x+30]
             self.assertAlmostEqual(float(np.nanmedian(z[patch])),
                                    float(np.nanmedian(baseline[patch])), delta=.02)
+
+    def test_stage_times(self):
+        self.workers()
+        m, _, _ = transport.capture('bottom', lead_ms=100)
+        stages = m['stages_ms']
+        self.assertEqual(list(stages), ['upper', 'rectify', 'match', 'depth', 'detect'])
+        self.assertTrue(all(v >= 0 for v in stages.values()))
+        self.assertGreater(stages['match'], 0)
+        self.assertLess(stages['match'] + stages['depth'] + stages['detect'], m['compute_ms'])
+
+    def test_lower_image_is_prepared_while_waiting(self):
+        self.workers()
+        worker, camera = self.boards[5602][2], self.boards[5601][1]
+        started = threading.Event()
+        begin, grab = worker.begin, camera.grab
+
+        def begin_lower(raw):
+            begin(raw)
+            started.set()
+
+        def grab_upper(target):
+            # The upper board answers only after the lower one has begun.
+            if not started.wait(5):
+                raise ValueError('The lower board waited for the upper image')
+            return grab(target)
+        with patch.object(worker, 'begin', begin_lower), patch.object(camera, 'grab', grab_upper):
+            m, _, _ = transport.capture('bottom', lead_ms=100)
+        self.assertEqual(len(m['objects']), 6)
+
+    def test_frame_after_a_failed_upper_board(self):
+        self.workers()
+        expected = transport.capture('bottom', lead_ms=100)
+        camera = self.boards[5601][1]
+        with patch.object(camera, 'grab', side_effect=ValueError('Camera timeout')):
+            with self.assertRaisesRegex(ValueError, 'Camera timeout'):
+                transport.capture('bottom', lead_ms=100)
+        result = transport.capture('bottom', lead_ms=100)
+        self.assertEqual(result[0]['objects'], expected[0]['objects'])
+        self.assertEqual(result[1:], expected[1:])
+
+    def test_slow_boards_are_not_given_up(self):
+        # A real frame took 13.4 s. A missing board should still be noticed quickly.
+        self.workers()
+        with patch.object(Pipe, 'settimeout') as wait:
+            transport.capture('bottom', lead_ms=100)
+        self.assertLessEqual(max(self.connect_timeouts), 10)
+        self.assertGreaterEqual(min(call.args[0] for call in wait.call_args_list), 60)
+        self.assertGreaterEqual(wait.call_count, 4)  # both ends of both connections
+
+    def test_stopped_program_names_the_board_and_recovers(self):
+        for split in (False, True):
+            for port, name in ((5601, 'upper'), (5602, 'lower')):
+                with self.subTest(split=split, board=name):
+                    self.workers(split=split)
+                    worker = self.boards[port][2]
+                    worker.proc.kill()
+                    worker.proc.wait()
+                    with self.assertRaisesRegex(ValueError, f'stopped on the {name} board'):
+                        transport.capture('bottom', lead_ms=100)
+                    self.assertEqual(len(self.next_frame()[0]['objects']), 6)
+
+    def next_frame(self):
+        # The boards restart their programs after answering. Wait like the accept loop does.
+        for job in self.jobs:
+            job.join(10)
+        return transport.capture('bottom', lead_ms=100)
+
+    def test_split_matching_gives_the_same_result(self):
+        for disparities, block in ((48, 9), (112, 9), (48, 21), (48, 5)):
+            with self.subTest(disparities=disparities, block=block):
+                results = []
+                for split in (False, True):
+                    self.workers(split=split, disparities=disparities, block=block)
+                    results.append([transport.capture('bottom', lead_ms=100) for _ in range(2)])
+                for one, both in zip(*results):
+                    self.assertEqual(one[0]['objects'], both[0]['objects'])
+                    self.assertEqual(one[1:], both[1:])
+
+    def test_split_settings_must_agree(self):
+        for change in (dict(split=False), dict(disparities=64), dict(block=11)):
+            with self.subTest(change):
+                self.workers(split=True)
+                args = self.boards[5601][0]
+                old = vars(args).copy()
+                vars(args).update(change)
+                self.boards[5601][2].close()
+                self.boards[5601][2] = rig.Worker(args)
+                vars(args).update(old)
+                with self.assertRaisesRegex(ValueError, 'Camera settings differ: split'):
+                    transport.capture('bottom', lead_ms=100)
+
+    def test_upper_board_fails_while_matching(self):
+        self.workers(split=True)
+        with patch.object(self.boards[5601][2], 'match', side_effect=ValueError('broken')):
+            with self.assertRaisesRegex(ValueError, 'upper board stopped answering'):
+                transport.capture('bottom', lead_ms=100)
+        self.assertEqual(len(self.next_frame()[0]['objects']), 6)
+
+    def test_old_worker_build(self):
+        self.workers()
+        with patch('rig.header', return_value=[]):
+            with self.assertRaisesRegex(ValueError, 'setup.sh'):
+                self.boards[5602][2].run(self.boards[5602][1].raw, bytes(640*480))
 
     def test_collection(self):
         for a, _, _ in self.boards.values():

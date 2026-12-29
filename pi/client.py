@@ -110,6 +110,7 @@ def main():
               f'B to A {meta["top_rtt_ns"]/1e6:.2f} ms')
         if not a.collect:
             print(f'Bottom processing {meta["compute_ms"]} ms, replay={meta["replay"]}')
+            print('Stages ' + '  '.join(f'{k} {v:.0f} ms' for k, v in meta['stages_ms'].items()))
             print(f'Calibration {meta["calibration"][:12]}  fx {meta["intrinsics"][0]:.4f} px')
             print(depth_summary(size, second))
             if not meta['objects']:

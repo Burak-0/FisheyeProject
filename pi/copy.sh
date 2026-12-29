@@ -16,5 +16,5 @@ if [[ $# == 1 && ( $1 == top || $1 == bottom ) ]]; then
 fi
 for dest in "$@"; do
     ssh "$dest" 'mkdir -p fisheye'
-    scp CMakeLists.txt stereo.cpp rig.py setup.sh ../dev_ws/src/fisheye_relay/fisheye_relay/transport.py "$dest:fisheye/"
+    scp CMakeLists.txt stereo.cpp rig.py setup.sh service.sh ../dev_ws/src/fisheye_relay/fisheye_relay/transport.py "$dest:fisheye/"
 done
