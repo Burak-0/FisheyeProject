@@ -80,6 +80,12 @@ def rectify_fisheye(K1, D1, K2, D2, size, R, T, fov=None):
     R1, R2, P1, P2, _ = cv2.fisheye.stereoRectify(
         K1, D1, K2, D2, size, R, T, cv2.CALIB_ZERO_DISPARITY, newImageSize=size, balance=0.0, fov_scale=1.0)
     f = P1[0, 0] if fov is None else size[0] / 2 / math.tan(math.radians(fov) / 2)
+    if fov is None and not .25 < f / K1[0, 0] < 4:
+        # OpenCV takes the scale from the middle of the image edges. If no board came near them, the lens
+        # model may be undefined there and the scale collapses, although the calibration itself is fine.
+        print(f'OpenCV found no usable scale at the image edges ({f:.4f} px). Using the focal length of the lens. '
+              'Pairs with the board closer to the edges would improve the calibration there.')
+        f = K1[0, 0]
     # OpenCV always turns the baseline onto the image x axis, so a vertical pair ends up on its side.
     # Turn it back: the picture stays upright and its long side covers the horizontal view.
     quarter = np.array([[0., -1, 0], [1, 0, 0], [0, 0, 1]])

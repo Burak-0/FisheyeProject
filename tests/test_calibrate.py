@@ -98,8 +98,9 @@ class Calibrate(unittest.TestCase):
         self.run_main(pairs(shift=3.), '--max-rms', '50')
         self.assertTrue(self.path.exists())
 
-    def test_collapsed_projection(self):
-        # Seen on the real rig: f = 0.0013 px, so every alignment error is printed as 0.000.
+    def test_opencv_scale_fails_at_the_image_edge(self):
+        # Seen on the real rig: f = 0.0013 px, so every alignment error is printed as 0.000. The lens itself
+        # was calibrated well, but OpenCV derives the scale from edge pixels that no board ever reached.
         real = cv2.fisheye.stereoRectify
 
         def collapsed(*args, **kwargs):
@@ -107,10 +108,20 @@ class Calibrate(unittest.TestCase):
             for P in (P1, P2):
                 P[:2] *= .0013/P[0, 0]
             return R1, R2, P1, P2, Q
-        self.path.write_text('old')
         with patch.object(cv2.fisheye, 'stereoRectify', collapsed):
-            with self.assertRaisesRegex(SystemExit, 'focal length'):
-                self.run_main(pairs(), '--max-rms', '50')
+            text = self.run_main(pairs())
+        self.assertIn('edges', text)
+        P1, P2, T = self.read('P1', 'P2', 'T')
+        self.assertAlmostEqual(P1[0, 0], 290, delta=1)
+        self.assertAlmostEqual(abs(P2[1, 3]), P2[1, 1]*np.linalg.norm(T), delta=.01)
+
+    def test_unusable_projection_is_not_written(self):
+        self.path.write_text('old')
+        for bad in (.0013, np.nan):
+            broken = np.diag([bad, bad, 1.]) @ np.eye(3, 4)
+            with patch.object(calibrate, 'rectify_fisheye', return_value=(np.eye(3), np.eye(3), broken, broken, np.eye(4))):
+                with self.assertRaisesRegex(SystemExit, 'focal length'):
+                    self.run_main(pairs())
         self.assertEqual(self.path.read_text(), 'old')
 
 
