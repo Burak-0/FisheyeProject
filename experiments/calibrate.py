@@ -62,6 +62,38 @@ def load_pairs(folder, pattern):
     return size, imgs, p1, p2
 
 
+def check(rms, max_rms, K, P):
+    """Stop before a calibration that cannot give depth replaces a good one."""
+    if not rms <= max_rms:
+        raise SystemExit(f'\nStereo RMS {rms:.3f} px is above {max_rms:g} px. calibration.yml was not written, an older '
+                         'file may still be there. Did a camera or lens move between the pairs? Fix both cameras '
+                         'and take a new set in a new folder.')
+    # A collapsed projection maps everything to one point. All alignment errors are 0 then.
+    if not .25 < P[0, 0]/K[0, 0] < 4:
+        raise SystemExit(f'\nThe rectified focal length is {P[0, 0]:.4f} px, but the lens has {K[0, 0]:.1f} px. '
+                         'calibration.yml was not written, an older file may still be there. '
+                         'Remove blurred or badly detected pairs and run again.')
+
+
+def rectify_fisheye(K1, D1, K2, D2, size, R, T, fov=None):
+    """`fov` is the horizontal view of the depth image in degrees. None keeps the focal length of OpenCV."""
+    R1, R2, P1, P2, _ = cv2.fisheye.stereoRectify(
+        K1, D1, K2, D2, size, R, T, cv2.CALIB_ZERO_DISPARITY, newImageSize=size, balance=0.0, fov_scale=1.0)
+    f = P1[0, 0] if fov is None else size[0] / 2 / math.tan(math.radians(fov) / 2)
+    # OpenCV always turns the baseline onto the image x axis, so a vertical pair ends up on its side.
+    # Turn it back: the picture stays upright and its long side covers the horizontal view.
+    quarter = np.array([[0., -1, 0], [1, 0, 0], [0, 0, 1]])
+    turn = max((np.eye(3), quarter, quarter.T), key=lambda t: np.trace(t @ R2))
+    R1, R2 = turn @ R1, turn @ R2
+    t = R2 @ np.reshape(T, 3)
+    axis = int(abs(t[1]) > abs(t[0]))
+    P1 = np.array([[f, 0, (size[0] - 1) / 2, 0], [0, f, (size[1] - 1) / 2, 0], [0, 0, 1, 0]])
+    P2 = P1.copy()
+    P2[axis, 3] = f * t[axis]
+    Q = np.array([[1, 0, 0, -P1[0, 2]], [0, 1, 0, -P1[1, 2]], [0, 0, 0, f], [0, 0, -1 / t[axis], 0]])
+    return R1, R2, P1, P2, Q
+
+
 def board_points(pattern, square):
     objp = np.zeros((pattern[0] * pattern[1], 3), np.float32)
     objp[:, :2] = np.mgrid[0:pattern[0], 0:pattern[1]].T.reshape(-1, 2) * square
@@ -80,8 +112,13 @@ def main():
     ap.add_argument('--hfov', type=float, help='ground truth: horizontal FOV in rad (from the SDF)')
     ap.add_argument('--baseline', type=float, help='ground truth: baseline in metres (from the SDF)')
     ap.add_argument('--no-maps', action='store_true')
+    ap.add_argument('--max-rms', type=float, default=1., help='largest accepted stereo RMS in pixels')
     ap.add_argument('--out', default='.')
+    ap.add_argument('--fov', type=float, help='fisheye only: horizontal view of the depth image in degrees. '
+                                               'Wider views have a lower resolution and larger distance errors')
     a = ap.parse_args()
+    if a.fov is not None and (a.model != 'fisheye' or not 20 <= a.fov <= 160):
+        ap.error('--fov needs --model fisheye and 20 to 160 degrees')
 
     pattern = (a.cols, a.rows)
     size, files, pts1, pts2 = load_pairs(a.folder, pattern)
@@ -126,9 +163,7 @@ def main():
         rms_s, K1, D1, K2, D2, R, T = cv2.fisheye.stereoCalibrate(
             objf, i1, i2, K1, D1, K2, D2, size,
             flags=cv2.fisheye.CALIB_FIX_INTRINSIC, criteria=CRIT)
-        R1, R2, P1, P2, Q = cv2.fisheye.stereoRectify(
-            K1, D1, K2, D2, size, R, T, cv2.CALIB_ZERO_DISPARITY,
-            newImageSize=size, balance=0.0, fov_scale=1.0)
+        R1, R2, P1, P2, Q = rectify_fisheye(K1, D1, K2, D2, size, R, T, a.fov)
         undist = cv2.fisheye.undistortPoints
         initmap = cv2.fisheye.initUndistortRectifyMap
 
@@ -156,6 +191,13 @@ def main():
     print(f'T (m)                : {T}   -> {"vertical" if vertical else "horizontal"} baseline')
     print(f'baseline |T| (m)     : {baseline:.4f}')
     print(f'rectified cross-axis error (px): mean {errs.mean():.3f}  max {errs.max():.3f}')
+
+    check(rms_s, a.max_rms, K1, P1)
+    fov = [2*math.degrees(math.atan(n / 2 / P1[i, i])) for i, n in enumerate(size)]
+    print(f'depth field of view  : {fov[0]:.0f} x {fov[1]:.0f} deg')
+    shift = np.abs(P2[:2, 3]).max() * (640 / w)
+    print('nearest distance (m) : ' + ', '.join(f'{shift/(n - 1):.2f} with {n} disparities' for n in (48, 112))
+          + ' at width 640')
 
     if a.hfov or a.baseline:
         print('\nComparison with the simulator (SDF)')
